@@ -24,6 +24,9 @@ from defense_modules.defense_target_users import check_target_users
 from defense_modules.defense_image_spam import check_image_spam
 from defense_modules.defense_header_spam import check_header_spam
 from defense_modules.defense_bad_words import check_bad_words
+from defense_modules.defense_automod_quarantine import (
+    handle_quarantined_member, became_quarantined, is_join_message, check_join_message
+)
 from defense_modules.defense_text_spam import (
     is_pure_symbols_or_emojis,
     check_rapid_flood,
@@ -381,6 +384,7 @@ class RykerDefenseCog(commands.Cog):
         self.user_msg_timestamps = {}  # {author_id_str: [timestamp, ...]} 短時間高頻發言
         self.user_last_msg = {}        # {author_id_str: (timestamp, raw_content)} 重複內容比對
         self.eew_pause_until = 0.0     # 地震速報連動暫停截止時間戳
+        self._join_check_tasks = set() # 系統歡迎訊息觸發的 AutoMod 隔離檢查背景任務
 
         # 初始化資料庫
         self._init_all_dbs()
@@ -1202,8 +1206,30 @@ class RykerDefenseCog(commands.Cog):
         embed_resp.set_footer(text="僅會將實際封鎖成功的帳號寫入 bad_users，並剝奪其歷史畢業紀錄。")
         await interaction.followup.send(embed=embed_resp, ephemeral=True)
 
+    # ----------------------------------------------------
+    # 模組 7: AutoMod 名稱隔離連動 (defense_automod_quarantine.py)
+    # AutoMod 先隔離名稱違規成員，本模組偵測 automod_quarantined_username 標記後禁言 3 天並通報
+    # 目前由 on_message 的系統歡迎訊息觸發；以下兩個監聽需 Server Members Intent，
+    # 未啟用時不會收到事件，保留供日後審查通過後自動生效。
+    # ----------------------------------------------------
+    @commands.Cog.listener()
+    async def on_member_join(self, member: discord.Member):
+        await handle_quarantined_member(self, member)
+
+    @commands.Cog.listener()
+    async def on_member_update(self, before: discord.Member, after: discord.Member):
+        if became_quarantined(before, after):
+            await handle_quarantined_member(self, after)
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
+        # 模組 7: 系統「成員加入」歡迎訊息 -> AutoMod 名稱隔離連動 (不需 Server Members Intent)
+        if is_join_message(message):
+            task = self.bot.loop.create_task(check_join_message(self, message))
+            self._join_check_tasks.add(task)  # 保留參照，避免背景任務被回收
+            task.add_done_callback(self._join_check_tasks.discard)
+            return
+
         if message.author.bot or message.guild is None or message.is_system():
             return
 

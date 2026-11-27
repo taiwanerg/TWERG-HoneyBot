@@ -24,7 +24,8 @@ DEFAULT_GUILD_SETTINGS = {
     "excluded_roles": [],
     "trap_roles": [],
     "delete_messages": True,
-    "log_channel_id": None
+    "log_channel_id": None,
+    "automod_quarantine_enabled": True
 }
 
 def load_json_file(filepath: str, default=None):
@@ -73,9 +74,14 @@ def _init_all_settings_dbs():
                     excluded_roles TEXT DEFAULT '[]',
                     trap_roles TEXT DEFAULT '[]',
                     delete_messages INTEGER DEFAULT 1,
-                    log_channel_id TEXT DEFAULT NULL
+                    log_channel_id TEXT DEFAULT NULL,
+                    automod_quarantine_enabled INTEGER DEFAULT 1
                 )
             """)
+            # 舊版資料表補上 AutoMod 名稱隔離連動開關欄位
+            existing_cols = {row[1] for row in cursor.execute("PRAGMA table_info(guild_settings)")}
+            if "automod_quarantine_enabled" not in existing_cols:
+                cursor.execute("ALTER TABLE guild_settings ADD COLUMN automod_quarantine_enabled INTEGER DEFAULT 1")
             # 動態自訂敏感詞庫表
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS custom_bad_words (
@@ -251,7 +257,8 @@ def load_guild_settings(guild_id: int) -> dict:
                 SELECT monitor_threshold, bad_users_enabled, target_users_enabled,
                        bad_words_enabled, image_spam_enabled, header_spam_enabled,
                        eew_pause_enabled, global_monitor, sync_ban,
-                       excluded_roles, trap_roles, delete_messages, log_channel_id
+                       excluded_roles, trap_roles, delete_messages, log_channel_id,
+                       automod_quarantine_enabled
                 FROM guild_settings WHERE guild_id = ?
             """, (gid_str,))
             row = cursor.fetchone()
@@ -269,7 +276,8 @@ def load_guild_settings(guild_id: int) -> dict:
                     "excluded_roles": json.loads(row[9] or '[]'),
                     "trap_roles": json.loads(row[10] or '[]'),
                     "delete_messages": bool(row[11]),
-                    "log_channel_id": row[12]
+                    "log_channel_id": row[12],
+                    "automod_quarantine_enabled": bool(row[13])
                 }
     except Exception as e:
         print(f"⚠️ [DB] 讀取 guild_settings 失敗 (Guild: {guild_id}): {e}")
@@ -286,7 +294,8 @@ def load_all_guild_settings() -> dict:
                 SELECT guild_id, monitor_threshold, bad_users_enabled, target_users_enabled,
                        bad_words_enabled, image_spam_enabled, header_spam_enabled,
                        eew_pause_enabled, global_monitor, sync_ban,
-                       excluded_roles, trap_roles, delete_messages, log_channel_id
+                       excluded_roles, trap_roles, delete_messages, log_channel_id,
+                       automod_quarantine_enabled
                 FROM guild_settings
             """)
             for row in cursor.fetchall():
@@ -303,7 +312,8 @@ def load_all_guild_settings() -> dict:
                     "excluded_roles": json.loads(row[10] or '[]'),
                     "trap_roles": json.loads(row[11] or '[]'),
                     "delete_messages": bool(row[12]),
-                    "log_channel_id": row[13]
+                    "log_channel_id": row[13],
+                    "automod_quarantine_enabled": bool(row[14])
                 }
     except Exception as e:
         print(f"⚠️ [DB] 讀取全域 guild_settings 失敗: {e}")
@@ -312,6 +322,10 @@ def load_all_guild_settings() -> dict:
 def save_guild_settings(guild_id: int, settings: dict):
     """儲存單一伺服器的設定至 guild_settings.db"""
     gid_str = str(guild_id)
+    # 未帶此鍵的部分設定 (例如舊版 JSON 或空 dict) 不覆寫既有值
+    automod_flag = None
+    if "automod_quarantine_enabled" in settings:
+        automod_flag = 1 if settings["automod_quarantine_enabled"] else 0
     _init_all_settings_dbs()
     try:
         with sqlite3.connect(DB_GUILD_SETTINGS) as conn:
@@ -321,8 +335,9 @@ def save_guild_settings(guild_id: int, settings: dict):
                     guild_id, monitor_threshold, bad_users_enabled, target_users_enabled,
                     bad_words_enabled, image_spam_enabled, header_spam_enabled,
                     eew_pause_enabled, global_monitor, sync_ban,
-                    excluded_roles, trap_roles, delete_messages, log_channel_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    excluded_roles, trap_roles, delete_messages, log_channel_id,
+                    automod_quarantine_enabled
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1))
                 ON CONFLICT(guild_id) DO UPDATE SET
                     monitor_threshold=excluded.monitor_threshold,
                     bad_users_enabled=excluded.bad_users_enabled,
@@ -336,7 +351,8 @@ def save_guild_settings(guild_id: int, settings: dict):
                     excluded_roles=excluded.excluded_roles,
                     trap_roles=excluded.trap_roles,
                     delete_messages=excluded.delete_messages,
-                    log_channel_id=excluded.log_channel_id
+                    log_channel_id=excluded.log_channel_id,
+                    automod_quarantine_enabled=COALESCE(?, guild_settings.automod_quarantine_enabled)
             """, (
                 gid_str,
                 settings.get("monitor_threshold", 10),
@@ -351,7 +367,9 @@ def save_guild_settings(guild_id: int, settings: dict):
                 json.dumps(settings.get("excluded_roles", [])),
                 json.dumps(settings.get("trap_roles", [])),
                 1 if settings.get("delete_messages", True) else 0,
-                str(settings.get("log_channel_id")) if settings.get("log_channel_id") else None
+                str(settings.get("log_channel_id")) if settings.get("log_channel_id") else None,
+                automod_flag,
+                automod_flag
             ))
             conn.commit()
     except Exception as e:

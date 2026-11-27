@@ -99,6 +99,17 @@ class BadUsersSettingsView(discord.ui.View):
         btn_eew_pause.callback = self._make_toggle_callback("eew_pause_enabled", True)
         self.add_item(btn_eew_pause)
 
+        # (G) AutoMod 名稱隔離連動禁言
+        is_automod_q = self.bad_users_settings.get("automod_quarantine_enabled", True)
+        btn_automod_q = discord.ui.Button(
+            label="AutoMod隔離連動: 啟用" if is_automod_q else "AutoMod隔離連動: 停用",
+            style=discord.ButtonStyle.green if is_automod_q else discord.ButtonStyle.red,
+            emoji="🪪",
+            row=2
+        )
+        btn_automod_q.callback = self._make_toggle_callback("automod_quarantine_enabled", True)
+        self.add_item(btn_automod_q)
+
         # 4. 全局模式與聯防按鈕 (Row 3)
         is_lurker = self.bad_users_settings.get("global_monitor", False)
         btn_lurker = discord.ui.Button(
@@ -168,6 +179,7 @@ class BadUsersSettingsView(discord.ui.View):
         is_img_spam = self.bad_users_settings.get("image_spam_enabled", True)
         is_header_spam = self.bad_users_settings.get("header_spam_enabled", True)
         is_eew_pause = self.bad_users_settings.get("eew_pause_enabled", True)
+        is_automod_q = self.bad_users_settings.get("automod_quarantine_enabled", True)
         is_lurker = self.bad_users_settings.get("global_monitor", False)
         is_sync = self.bad_users_settings.get("sync_ban", False)
 
@@ -181,6 +193,7 @@ class BadUsersSettingsView(discord.ui.View):
         embed.add_field(name="🖼️ 短時間圖片/附件洗板防護", value=status_icon(is_img_spam), inline=True)
         embed.add_field(name="📝 Markdown 大字體洗板防護", value=status_icon(is_header_spam), inline=True)
         embed.add_field(name="⚡ EEW 地震速報連動暫停", value=status_icon(is_eew_pause), inline=True)
+        embed.add_field(name="🪪 AutoMod 名稱隔離連動禁言", value=status_icon(is_automod_q), inline=True)
         embed.add_field(name="🔍 嚴格防護模式 (潛水與新用戶加強防護)", value=status_icon(is_lurker), inline=True)
         embed.add_field(name="🤝 共同 BAN 人 (跨伺服器聯防)", value=status_icon(is_sync), inline=True)
 
