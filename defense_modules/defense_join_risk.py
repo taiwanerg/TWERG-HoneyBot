@@ -4,8 +4,9 @@ import re
 import discord
 
 from cogs.server_check import is_server_authorized
-from settings.settings_utils import load_guild_settings, get_custom_bad_words, get_custom_regex_patterns
-from ryker_keywords import NICKNAME_EXCLUDED_WORDS
+from settings.settings_utils import (
+    load_guild_settings, get_custom_bad_words, get_custom_regex_patterns, get_name_excluded_words,
+)
 from defense_modules.defense_bad_words import text_without_emojis, normalize_text
 from defense_modules.defense_automod_quarantine import (
     TIMEOUT_DURATION, is_automod_quarantined, handle_quarantined_member, is_immune,
@@ -39,8 +40,6 @@ FK_PATTERN = re.compile(r'f+u*c*k+', re.IGNORECASE)
 BTCH_PATTERN = re.compile(r'b+[i1!]?t+c+h', re.IGNORECASE)
 INVITE_PATTERN = re.compile(r'(?:discord\.gg|discord(?:app)?\.com/invite)/[A-Za-z0-9-]+', re.IGNORECASE)
 
-_EXCLUDED_NAME_WORDS = {w.lower() for w in NICKNAME_EXCLUDED_WORDS}
-
 LEVEL_GREEN, LEVEL_YELLOW, LEVEL_RED = "green", "yellow", "red"
 
 
@@ -72,9 +71,10 @@ def _profile_names(member) -> list[tuple[str, str]]:
 def find_name_violation(guild_id: int, member) -> str | None:
     """
     以 DB 敏感詞庫與正則比對成員名稱，回傳命中說明；未命中回傳 None。
-    NICKNAME_EXCLUDED_WORDS 內的通用短詞在名稱中不算命中，避免誤判。
+    DB 名稱排除詞 (/名稱排除詞) 內的通用短詞在名稱中不算命中，避免誤判。
     """
-    words = [w for w in get_custom_bad_words(str(guild_id)) if w.lower() not in _EXCLUDED_NAME_WORDS]
+    excluded = get_name_excluded_words(str(guild_id))
+    words = [w for w in get_custom_bad_words(str(guild_id)) if w.lower() not in excluded]
     patterns = get_custom_regex_patterns(str(guild_id))
 
     for label, text in _profile_names(member):
@@ -89,7 +89,7 @@ def find_name_violation(guild_id: int, member) -> str | None:
                     matched = re.search(pattern, target)
                 except re.error:
                     break
-                if matched and matched.group(0).lower() not in _EXCLUDED_NAME_WORDS:
+                if matched and matched.group(0).lower() not in excluded:
                     return f"{label}符合敏感詞正則「{matched.group(0)}」"
     return None
 

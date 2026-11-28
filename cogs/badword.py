@@ -13,6 +13,9 @@ from settings.settings_utils import (
     add_custom_regex_pattern,
     remove_custom_regex_pattern,
     list_custom_regex_patterns_detail,
+    add_name_excluded_word,
+    remove_name_excluded_word,
+    list_name_excluded_words_detail,
 )
 
 # -------------------------------------------------------
@@ -281,6 +284,85 @@ class BadWordCog(commands.Cog):
             await interaction.response.send_message(f"{scope_label}正則規則：{result}。", ephemeral=True)
         except (re.error, ValueError) as exc:
             await interaction.response.send_message(f"❌ 正則規則無效：{exc}", ephemeral=True)
+        except sqlite3.Error:
+            await interaction.response.send_message("❌ 資料庫操作失敗，請查看機器人日誌。", ephemeral=True)
+            raise
+
+
+    @app_commands.command(name="名稱排除詞", description="[管理員/信任者] 管理新成員名稱比對的排除詞，修改即時生效")
+    @app_commands.describe(
+        操作="新增、移除、列表或全域管理",
+        詞彙="名稱中不算命中的敏感詞或正則命中片段（不分大小寫；查看列表時可不填）"
+    )
+    @app_commands.choices(操作=[
+        app_commands.Choice(name="➕ 新增 (本伺服器)", value="add"),
+        app_commands.Choice(name="➖ 移除 (本伺服器)", value="remove"),
+        app_commands.Choice(name="📋 列表 (全域及本伺服器)", value="list"),
+        app_commands.Choice(name="🌐 新增全域 (信任者 / 擁有者)", value="add_global"),
+        app_commands.Choice(name="🗑️ 移除全域 (信任者 / 擁有者)", value="remove_global"),
+    ])
+    async def name_excluded_command(
+        self, interaction: discord.Interaction,
+        操作: app_commands.Choice[str], 詞彙: str = None
+    ):
+        if not is_server_authorized(interaction.guild_id):
+            await interaction.response.send_message("❌ 此伺服器尚未獲得機器人授權。", ephemeral=True)
+            return
+        is_admin = isinstance(interaction.user, discord.Member) and interaction.user.guild_permissions.administrator
+        is_trusted = is_user_trusted(interaction.user.id)
+        if not (is_admin or is_trusted):
+            await interaction.response.send_message("❌ 需要伺服器管理員或機器人信任者權限。", ephemeral=True)
+            return
+        action = 操作.value
+        if action.endswith("_global") and not is_trusted:
+            await interaction.response.send_message("❌ 全域操作僅限機器人信任者或擁有者。", ephemeral=True)
+            return
+
+        try:
+            if action == "list":
+                entries = list_name_excluded_words_detail(str(interaction.guild_id))
+                if not entries:
+                    await interaction.response.send_message("📋 全域及本伺服器皆無名稱排除詞。", ephemeral=True)
+                    return
+                pages, page = [], ""
+                for entry in entries:
+                    line = f"【{entry['scope']}】`{entry['word']}` — 由 {discord.utils.escape_markdown(entry['added_by'])}\n"
+                    if len(page) + len(line) > 3500:
+                        pages.append(page)
+                        page = ""
+                    page += line
+                if page:
+                    pages.append(page)
+                for index, description in enumerate(pages):
+                    embed = discord.Embed(
+                        title=f"📋 名稱排除詞（{len(entries)} 筆）— {index + 1}/{len(pages)}",
+                        description=description, color=discord.Color.blurple()
+                    )
+                    embed.set_footer(text="新成員名稱命中這些詞時不算違規；不影響訊息敏感詞比對")
+                    send = interaction.response.send_message if index == 0 else interaction.followup.send
+                    await send(embed=embed, ephemeral=True)
+                return
+
+            word = (詞彙 or "").strip()
+            if not word or len(word) > 100:
+                await interaction.response.send_message("❌ 請填寫 1–100 字元的排除詞。", ephemeral=True)
+                return
+            scope = "GLOBAL" if action.endswith("_global") else str(interaction.guild_id)
+            scope_label = "全域" if scope == "GLOBAL" else "本伺服器"
+            if action in ("add", "add_global"):
+                success = add_name_excluded_word(scope, word, f"{interaction.user.display_name} ({interaction.user.id})")
+                result = "新增成功，即時生效" if success else "已存在"
+            elif action in ("remove", "remove_global"):
+                success = remove_name_excluded_word(scope, word)
+                result = "移除成功，即時生效" if success else "不存在（請確認範圍及詞彙完全相同）"
+            else:
+                await interaction.response.send_message("❌ 不支援的操作。", ephemeral=True)
+                return
+            if success:
+                print(f"📝 [名稱排除詞] {scope_label} {action}: '{word}' by {interaction.user} in guild {interaction.guild_id}")
+            await interaction.response.send_message(f"{scope_label}名稱排除詞 `{word}`：{result}。", ephemeral=True)
+        except ValueError as exc:
+            await interaction.response.send_message(f"❌ {exc}", ephemeral=True)
         except sqlite3.Error:
             await interaction.response.send_message("❌ 資料庫操作失敗，請查看機器人日誌。", ephemeral=True)
             raise

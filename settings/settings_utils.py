@@ -6,7 +6,7 @@ from contextlib import closing
 import time
 import re
 
-from ryker_keywords import BAD_WORDS, REGEX_PATTERNS
+from ryker_keywords import BAD_WORDS, REGEX_PATTERNS, NICKNAME_EXCLUDED_WORDS
 
 DB_GUILD_SETTINGS = 'guild_settings.db'
 DB_SERVER_AUTHS = 'server_authorizations.db'
@@ -156,6 +156,30 @@ def _init_all_settings_dbs():
                            VALUES ('GLOBAL', ?, ?, ?) ON CONFLICT(guild_id, pattern) DO NOTHING""",
                         (pattern, "系統預設", added_at)
                     )
+            # 名稱比對排除詞表：新成員名稱比對時不算命中的通用短詞
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS name_excluded_words (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    guild_id TEXT NOT NULL,
+                    word TEXT NOT NULL,
+                    added_by TEXT NOT NULL,
+                    added_at REAL NOT NULL,
+                    UNIQUE(guild_id, word)
+                )
+            """)
+            cursor.execute(
+                "INSERT INTO settings_migrations (name) VALUES (?) ON CONFLICT(name) DO NOTHING",
+                ("default_global_name_excluded_words",)
+            )
+            if cursor.rowcount:
+                # 僅首次匯入；之後即使全域排除詞被清空，也不再從程式碼補回。
+                added_at = time.time()
+                cursor.executemany(
+                    """INSERT INTO name_excluded_words (guild_id, word, added_by, added_at)
+                       VALUES ('GLOBAL', ?, ?, ?)
+                       ON CONFLICT(guild_id, word) DO NOTHING""",
+                    [(word, "系統預設", added_at) for word in sorted(NICKNAME_EXCLUDED_WORDS)]
+                )
             cursor.execute(
                 "INSERT INTO settings_migrations (name) VALUES (?) ON CONFLICT(name) DO NOTHING",
                 ("remove_numeric_bad_words",)
@@ -623,6 +647,59 @@ def list_custom_regex_patterns_detail(guild_id: str) -> list[dict]:
 def get_custom_regex_patterns(guild_id: str) -> list[str]:
     """執行時僅讀取 DB，不以 Python 預設清單作為備援。"""
     return [entry["pattern"] for entry in list_custom_regex_patterns_detail(guild_id)]
+
+
+# -------------------------------------------------------
+# 名稱比對排除詞 CRUD (name_excluded_words)
+# -------------------------------------------------------
+
+def add_name_excluded_word(guild_id: str, word: str, added_by: str) -> bool:
+    """新增名稱排除詞；guild_id 可為伺服器 ID 或 "GLOBAL"。重複時回傳 False。"""
+    word = word.strip()
+    if not word or len(word) > 100:
+        raise ValueError("排除詞長度必須為 1–100 字元。")
+    _init_all_settings_dbs()
+    with closing(sqlite3.connect(DB_GUILD_SETTINGS)) as conn, conn:
+        cursor = conn.execute(
+            """INSERT INTO name_excluded_words (guild_id, word, added_by, added_at)
+               VALUES (?, ?, ?, ?) ON CONFLICT(guild_id, word) DO NOTHING""",
+            (str(guild_id), word, added_by, time.time())
+        )
+        return cursor.rowcount > 0
+
+
+def remove_name_excluded_word(guild_id: str, word: str) -> bool:
+    _init_all_settings_dbs()
+    with closing(sqlite3.connect(DB_GUILD_SETTINGS)) as conn, conn:
+        cursor = conn.execute(
+            "DELETE FROM name_excluded_words WHERE guild_id = ? AND word = ?",
+            (str(guild_id), word.strip())
+        )
+        return cursor.rowcount > 0
+
+
+def list_name_excluded_words_detail(guild_id: str) -> list[dict]:
+    _init_all_settings_dbs()
+    with closing(sqlite3.connect(DB_GUILD_SETTINGS)) as conn:
+        rows = conn.execute(
+            """SELECT word, guild_id, added_by, added_at FROM name_excluded_words
+               WHERE guild_id IN ('GLOBAL', ?) ORDER BY guild_id, id""",
+            (str(guild_id),)
+        ).fetchall()
+    return [
+        {"word": row[0], "scope": "全域" if row[1] == "GLOBAL" else "本伺服器",
+         "added_by": row[2], "added_at": row[3]}
+        for row in rows
+    ]
+
+
+def get_name_excluded_words(guild_id: str) -> set[str]:
+    """回傳全域 + 本伺服器的名稱排除詞 (小寫)；執行時僅讀取 DB。"""
+    try:
+        return {entry["word"].lower() for entry in list_name_excluded_words_detail(guild_id)}
+    except sqlite3.Error as e:
+        print(f"⚠️ [name_excluded_words] 讀取失敗: {e}")
+        return set()
 
 
 async def setup(bot):

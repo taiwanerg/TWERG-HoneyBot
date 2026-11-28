@@ -8,7 +8,6 @@ import re
 import difflib
 import datetime
 from ryker_keywords import (
-    NICKNAME_EXCLUDED_WORDS, 
     EXEMPTED_INTERJECTIONS, 
     TARGET_USERS,
     SEED_BAD_USERS
