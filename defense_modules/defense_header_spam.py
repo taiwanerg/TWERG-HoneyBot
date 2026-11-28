@@ -1,10 +1,11 @@
 import datetime
 import discord
 
-async def check_header_spam(cog, message: discord.Message, current_count: int) -> bool:
+async def check_header_spam(cog, message: discord.Message, current_count: int, require_mention: bool = True) -> bool:
     """
     Markdown「#」大字體與連續樣式洗板防護
     當極新用戶使用大字體帶標註或連續使用大字體洗板時，刪除訊息並執行 3 天禁言。
+    require_mention=False (高風險新帳號加嚴) 時，前 2 則發言使用大字體即處置，不需帶標註。
     回傳 True 表示已有處置，跳過後續檢查。
     """
     author_id_str = str(message.author.id)
@@ -14,7 +15,9 @@ async def check_header_spam(cog, message: discord.Message, current_count: int) -
     cog.user_header_history[author_id_str] = user_headers
 
     explicit_mentions = cog._get_explicit_mentions(message)
-    is_early_header_mention = (current_count <= 2) and is_header_format and (len(explicit_mentions) > 0)
+    is_early_header_mention = (current_count <= 2) and is_header_format and (
+        len(explicit_mentions) > 0 or not require_mention
+    )
     is_consecutive_headers = len(user_headers) >= 2 and all(user_headers[-2:])
 
     if is_early_header_mention or is_consecutive_headers:

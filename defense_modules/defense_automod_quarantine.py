@@ -1,4 +1,3 @@
-import asyncio
 import datetime
 import json
 import os
@@ -9,9 +8,6 @@ from settings.settings_utils import load_guild_settings, send_server_log
 
 TIMEOUT_DURATION = datetime.timedelta(days=3)
 TIMEOUT_REASON = "AutoMod 名稱隔離 (AUTOMOD_QUARANTINED_USERNAME)，自動禁言 3 天待管理員確認"
-
-# 系統歡迎訊息到達時 AutoMod 標記可能尚未套用，依序等待後重新抓取成員資料
-JOIN_FETCH_DELAYS = (3, 10)
 
 # 同一成員的 join / update 事件可能幾乎同時抵達，避免重複處置與重複通報
 _in_progress: set[tuple[int, int]] = set()
@@ -31,43 +27,13 @@ def became_quarantined(before: discord.Member, after: discord.Member) -> bool:
     return is_automod_quarantined(after) and not is_automod_quarantined(before)
 
 
-def _is_immune(member: discord.Member, excluded_roles: list[int]) -> bool:
+def is_immune(member: discord.Member, excluded_roles: list[int]) -> bool:
     me = member.guild.me
     return (
         member.guild_permissions.administrator
         or any(role.id in excluded_roles for role in member.roles)
         or (me is not None and member.top_role >= me.top_role)
     )
-
-
-def is_join_message(message: discord.Message) -> bool:
-    return message.guild is not None and message.type == discord.MessageType.new_member
-
-
-async def check_join_message(cog, message: discord.Message) -> bool:
-    """
-    以系統「成員加入」歡迎訊息觸發 (不需 Server Members Intent)
-    透過 fetch_member 重新取得成員資料以讀取 automod_quarantined_username 標記。
-    回傳 True 表示已執行禁言。
-    """
-    guild = message.guild
-    if message.author.bot or not is_server_authorized(guild.id):
-        return False
-    if not load_guild_settings(guild.id).get("automod_quarantine_enabled", True):
-        return False
-
-    for delay in JOIN_FETCH_DELAYS:
-        await asyncio.sleep(delay)
-        try:
-            member = await guild.fetch_member(message.author.id)
-        except discord.NotFound:
-            return False  # 已離開伺服器
-        except discord.HTTPException as e:
-            print(f"⚠️ [AutoMod隔離模組] 取得成員 {message.author.id} 資料失敗: {e}")
-            continue
-        if is_automod_quarantined(member):
-            return await handle_quarantined_member(cog, member)
-    return False
 
 
 async def handle_quarantined_member(cog, member: discord.Member) -> bool:
@@ -91,7 +57,7 @@ async def handle_quarantined_member(cog, member: discord.Member) -> bool:
         settings = load_guild_settings(guild.id)
         if not settings.get("automod_quarantine_enabled", True):
             return False
-        if _is_immune(member, settings.get("excluded_roles", [])):
+        if is_immune(member, settings.get("excluded_roles", [])):
             return False
         # 已在本伺服器歸檔畢業的老成員不處置，交由 AutoMod 隔離與管理員判斷
         if cog.is_user_archived(guild.id, member.id):
@@ -118,33 +84,35 @@ async def handle_quarantined_member(cog, member: discord.Member) -> bool:
         _in_progress.discard(key)
 
 
-async def _send_quarantine_announcement(cog, member: discord.Member):
-    """通報至伺服器日誌頻道 (log_channel_id) 與 CONSOLE 頻道，附管理員快捷處置按鈕"""
-    from cogs.defense import RykerAdminActionView
-
+def member_profile_lines(member: discord.Member) -> str:
+    """通報卡共用的成員資料欄位 (顯示名稱、帳號建立時間、頭像狀態)"""
     created = discord.utils.format_dt(member.created_at, "R")
-    embed = discord.Embed(
-        description=(
-            f"AutoMod 已隔離名稱違規成員 {member.mention} (`{member.name}`)\n"
-            f"已執行 **3 天禁言** 處置，等待管理員進行後續處決操作。\n\n"
-            f"**原因**：成員名稱觸發 AutoMod 規則（AUTOMOD_QUARANTINED_USERNAME）。\n"
-            f"**顯示名稱**：`{member.global_name or '（無）'}`\n"
-            f"**帳號建立**：{created}\n"
-            f"**頭像**：{'官方預設頭像' if member.avatar is None else '自訂頭像'}\n"
-            f"請管理員檢查用戶紀錄，以免誤 BAN。"
-        ),
-        color=discord.Color.red()
+    has_default_avatar = member.avatar is None and getattr(member, "guild_avatar", None) is None
+    return (
+        f"**顯示名稱**：`{getattr(member, 'global_name', None) or '（無）'}`\n"
+        f"**帳號建立**：{created}\n"
+        f"**頭像**：{'官方預設頭像' if has_default_avatar else '自訂頭像'}\n"
     )
-    embed.set_thumbnail(url=member.display_avatar.url)
-    embed.set_footer(text="TWERG HoneyBot 防護系統")
-    content = "🚨 AutoMod 隔離用戶已自動禁言 3 天（等待管理員處理）"
+
+
+async def send_join_report(cog, member: discord.Member, embed: discord.Embed, content: str,
+                           log_content: str = None, allowed_mentions: discord.AllowedMentions = None):
+    """
+    將加入相關通報發至伺服器日誌頻道 (log_channel_id) 與 CONSOLE 頻道，附管理員快捷處置按鈕。
+    log_content 可帶身分組標記，僅用於伺服器日誌頻道；CONSOLE 一律使用不含標記的 content。
+    """
+    from cogs.defense import RykerAdminActionView
 
     settings = load_guild_settings(member.guild.id)
     log_ch_id = settings.get("log_channel_id")
     if log_ch_id:
-        await send_server_log(member.guild, embed, view=RykerAdminActionView(member))
+        await send_server_log(
+            member.guild, embed, view=RykerAdminActionView(member),
+            content=log_content or content,
+            allowed_mentions=allowed_mentions or discord.AllowedMentions.none()
+        )
     else:
-        print(f"⚠️ [AutoMod隔離模組] {member.guild.name} 未設定日誌頻道，僅通報 CONSOLE")
+        print(f"⚠️ [新成員通報] {member.guild.name} 未設定日誌頻道，僅通報 CONSOLE")
 
     try:
         if os.path.exists('config.json'):
@@ -153,6 +121,25 @@ async def _send_quarantine_announcement(cog, member: discord.Member):
             if console_id:
                 console_channel = cog.bot.get_channel(int(console_id))
                 if console_channel and str(console_channel.id) != str(log_ch_id):
-                    await console_channel.send(content=content, embed=embed, view=RykerAdminActionView(member))
+                    await console_channel.send(
+                        content=content, embed=embed, view=RykerAdminActionView(member),
+                        allowed_mentions=discord.AllowedMentions.none()
+                    )
     except Exception as e:
-        print(f"⚠️ [AutoMod隔離模組] 無法在 CONSOLE 頻道發送通報: {e}")
+        print(f"⚠️ [新成員通報] 無法在 CONSOLE 頻道發送通報: {e}")
+
+
+async def _send_quarantine_announcement(cog, member: discord.Member):
+    embed = discord.Embed(
+        description=(
+            f"AutoMod 已隔離名稱違規成員 {member.mention} (`{member.name}`)\n"
+            f"已執行 **3 天禁言** 處置，等待管理員進行後續處決操作。\n\n"
+            f"**原因**：成員名稱觸發 AutoMod 規則（AUTOMOD_QUARANTINED_USERNAME）。\n"
+            f"{member_profile_lines(member)}"
+            f"請管理員檢查用戶紀錄，以免誤 BAN。"
+        ),
+        color=discord.Color.red()
+    )
+    embed.set_thumbnail(url=member.display_avatar.url)
+    embed.set_footer(text="TWERG HoneyBot 防護系統")
+    await send_join_report(cog, member, embed, "🚨 AutoMod 隔離用戶已自動禁言 3 天（等待管理員處理）")

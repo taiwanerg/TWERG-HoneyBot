@@ -15,9 +15,11 @@ def is_pure_symbols_or_emojis(text: str) -> bool:
     # 檢查是否含有任何 Letter (L) 或 Number (N) 類別的字元
     return not any(unicodedata.category(ch)[0] in ('L', 'N') for ch in cleaned)
 
-async def check_rapid_flood(cog, message: discord.Message, now_ts: float, is_new_user: bool = True) -> bool:
+async def check_rapid_flood(cog, message: discord.Message, now_ts: float, is_new_user: bool = True,
+                            max_messages: int = 3) -> bool:
     """
-    短時間高頻發言保護：僅限未畢業新用戶，5 秒內發送超過 3 則訊息，直接判定為惡意灌水洗板。
+    短時間高頻發言保護：僅限未畢業新用戶，5 秒內發送超過 max_messages 則訊息 (預設 3，
+    高風險新帳號加嚴為 2)，直接判定為惡意灌水洗板。
     處分：不刪除訊息，處以 1 小時禁言。
     回傳 True 表示已有處置，跳過後續檢查。
     """
@@ -34,13 +36,13 @@ async def check_rapid_flood(cog, message: discord.Message, now_ts: float, is_new
     timestamps.append(now_ts)
     cog.user_msg_timestamps[author_id_str] = timestamps
 
-    if len(timestamps) > 3:
+    if len(timestamps) > max_messages:
         # 重置計數以避免重複觸發
         cog.user_msg_timestamps[author_id_str] = []
         bot_member = message.guild.get_member(cog.bot.user.id) or await message.guild.fetch_member(cog.bot.user.id)
         if bot_member.guild_permissions.moderate_members and bot_member.top_role > message.author.top_role:
             try:
-                reason_text = "新用戶短時間高頻發言洗板（5 秒內發送超過 3 則訊息）"
+                reason_text = f"新用戶短時間高頻發言洗板（5 秒內發送超過 {max_messages} 則訊息）"
                 await message.author.timeout(datetime.timedelta(hours=1), reason=reason_text)
                 await cog._send_timeout_announcement(message.channel, message.author, reason_text, raw_content=message.content)
                 print(f"🛑 [高頻發言模組] 已禁言惡意灌水新用戶 {message.author} ({message.author.id}) 1 小時 - 理由: {reason_text}")

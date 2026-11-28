@@ -25,8 +25,30 @@ DEFAULT_GUILD_SETTINGS = {
     "trap_roles": [],
     "delete_messages": True,
     "log_channel_id": None,
-    "automod_quarantine_enabled": True
+    "automod_quarantine_enabled": True,
+    "join_risk_enabled": True,
+    "strict_new_user_enabled": True,
+    "risk_alert_role_id": None
 }
+
+# 後續新增的設定欄位：{鍵: (SQL 型別定義, 預設值)}
+# 舊資料表啟動時自動以 ALTER TABLE 補上；儲存時未帶該鍵則保留既有值。
+EXTRA_COLUMNS = {
+    "automod_quarantine_enabled": ("INTEGER DEFAULT 1", True),
+    "join_risk_enabled": ("INTEGER DEFAULT 1", True),
+    "strict_new_user_enabled": ("INTEGER DEFAULT 1", True),
+    "risk_alert_role_id": ("TEXT DEFAULT NULL", None),
+}
+
+def _encode_extra(key: str, value):
+    if EXTRA_COLUMNS[key][0].startswith("INTEGER"):
+        return 1 if value else 0
+    return str(value) if value else None
+
+def _decode_extra(key: str, raw):
+    if EXTRA_COLUMNS[key][0].startswith("INTEGER"):
+        return bool(raw)
+    return raw
 
 def load_json_file(filepath: str, default=None):
     if default is None:
@@ -74,14 +96,14 @@ def _init_all_settings_dbs():
                     excluded_roles TEXT DEFAULT '[]',
                     trap_roles TEXT DEFAULT '[]',
                     delete_messages INTEGER DEFAULT 1,
-                    log_channel_id TEXT DEFAULT NULL,
-                    automod_quarantine_enabled INTEGER DEFAULT 1
+                    log_channel_id TEXT DEFAULT NULL
                 )
             """)
-            # 舊版資料表補上 AutoMod 名稱隔離連動開關欄位
+            # 補上後續新增的設定欄位 (新舊資料表皆適用)
             existing_cols = {row[1] for row in cursor.execute("PRAGMA table_info(guild_settings)")}
-            if "automod_quarantine_enabled" not in existing_cols:
-                cursor.execute("ALTER TABLE guild_settings ADD COLUMN automod_quarantine_enabled INTEGER DEFAULT 1")
+            for col_name, (col_def, _) in EXTRA_COLUMNS.items():
+                if col_name not in existing_cols:
+                    cursor.execute(f"ALTER TABLE guild_settings ADD COLUMN {col_name} {col_def}")
             # 動態自訂敏感詞庫表
             cursor.execute("""
                 CREATE TABLE IF NOT EXISTS custom_bad_words (
@@ -246,6 +268,35 @@ def _migrate_legacy_json_files():
                 """, (gid, auth_val, updated_at, updated_by, authorized_at, authorized_by))
             conn.commit()
 
+_BASE_COLUMNS = """monitor_threshold, bad_users_enabled, target_users_enabled,
+                       bad_words_enabled, image_spam_enabled, header_spam_enabled,
+                       eew_pause_enabled, global_monitor, sync_ban,
+                       excluded_roles, trap_roles, delete_messages, log_channel_id"""
+
+def _select_columns() -> str:
+    return ", ".join([_BASE_COLUMNS] + list(EXTRA_COLUMNS))
+
+def _row_to_settings(row) -> dict:
+    """將 guild_settings 查詢列 (不含 guild_id) 轉成設定 dict"""
+    res = {
+        "monitor_threshold": row[0],
+        "bad_users_enabled": bool(row[1]),
+        "target_users_enabled": bool(row[2]),
+        "bad_words_enabled": bool(row[3]),
+        "image_spam_enabled": bool(row[4]),
+        "header_spam_enabled": bool(row[5]),
+        "eew_pause_enabled": bool(row[6]),
+        "global_monitor": bool(row[7]),
+        "sync_ban": bool(row[8]),
+        "excluded_roles": json.loads(row[9] or '[]'),
+        "trap_roles": json.loads(row[10] or '[]'),
+        "delete_messages": bool(row[11]),
+        "log_channel_id": row[12],
+    }
+    for offset, key in enumerate(EXTRA_COLUMNS, start=13):
+        res[key] = _decode_extra(key, row[offset])
+    return res
+
 def load_guild_settings(guild_id: int) -> dict:
     """讀取特定伺服器的設定檔"""
     gid_str = str(guild_id)
@@ -253,32 +304,10 @@ def load_guild_settings(guild_id: int) -> dict:
     try:
         with sqlite3.connect(DB_GUILD_SETTINGS) as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT monitor_threshold, bad_users_enabled, target_users_enabled,
-                       bad_words_enabled, image_spam_enabled, header_spam_enabled,
-                       eew_pause_enabled, global_monitor, sync_ban,
-                       excluded_roles, trap_roles, delete_messages, log_channel_id,
-                       automod_quarantine_enabled
-                FROM guild_settings WHERE guild_id = ?
-            """, (gid_str,))
+            cursor.execute(f"SELECT {_select_columns()} FROM guild_settings WHERE guild_id = ?", (gid_str,))
             row = cursor.fetchone()
             if row:
-                return {
-                    "monitor_threshold": row[0],
-                    "bad_users_enabled": bool(row[1]),
-                    "target_users_enabled": bool(row[2]),
-                    "bad_words_enabled": bool(row[3]),
-                    "image_spam_enabled": bool(row[4]),
-                    "header_spam_enabled": bool(row[5]),
-                    "eew_pause_enabled": bool(row[6]),
-                    "global_monitor": bool(row[7]),
-                    "sync_ban": bool(row[8]),
-                    "excluded_roles": json.loads(row[9] or '[]'),
-                    "trap_roles": json.loads(row[10] or '[]'),
-                    "delete_messages": bool(row[11]),
-                    "log_channel_id": row[12],
-                    "automod_quarantine_enabled": bool(row[13])
-                }
+                return _row_to_settings(row)
     except Exception as e:
         print(f"⚠️ [DB] 讀取 guild_settings 失敗 (Guild: {guild_id}): {e}")
     return DEFAULT_GUILD_SETTINGS.copy()
@@ -290,31 +319,9 @@ def load_all_guild_settings() -> dict:
     try:
         with sqlite3.connect(DB_GUILD_SETTINGS) as conn:
             cursor = conn.cursor()
-            cursor.execute("""
-                SELECT guild_id, monitor_threshold, bad_users_enabled, target_users_enabled,
-                       bad_words_enabled, image_spam_enabled, header_spam_enabled,
-                       eew_pause_enabled, global_monitor, sync_ban,
-                       excluded_roles, trap_roles, delete_messages, log_channel_id,
-                       automod_quarantine_enabled
-                FROM guild_settings
-            """)
+            cursor.execute(f"SELECT guild_id, {_select_columns()} FROM guild_settings")
             for row in cursor.fetchall():
-                all_res[row[0]] = {
-                    "monitor_threshold": row[1],
-                    "bad_users_enabled": bool(row[2]),
-                    "target_users_enabled": bool(row[3]),
-                    "bad_words_enabled": bool(row[4]),
-                    "image_spam_enabled": bool(row[5]),
-                    "header_spam_enabled": bool(row[6]),
-                    "eew_pause_enabled": bool(row[7]),
-                    "global_monitor": bool(row[8]),
-                    "sync_ban": bool(row[9]),
-                    "excluded_roles": json.loads(row[10] or '[]'),
-                    "trap_roles": json.loads(row[11] or '[]'),
-                    "delete_messages": bool(row[12]),
-                    "log_channel_id": row[13],
-                    "automod_quarantine_enabled": bool(row[14])
-                }
+                all_res[row[0]] = _row_to_settings(row[1:])
     except Exception as e:
         print(f"⚠️ [DB] 讀取全域 guild_settings 失敗: {e}")
     return all_res
@@ -322,22 +329,30 @@ def load_all_guild_settings() -> dict:
 def save_guild_settings(guild_id: int, settings: dict):
     """儲存單一伺服器的設定至 guild_settings.db"""
     gid_str = str(guild_id)
-    # 未帶此鍵的部分設定 (例如舊版 JSON 或空 dict) 不覆寫既有值
-    automod_flag = None
-    if "automod_quarantine_enabled" in settings:
-        automod_flag = 1 if settings["automod_quarantine_enabled"] else 0
     _init_all_settings_dbs()
+
+    # 後續新增欄位：未帶該鍵的部分設定 (例如舊版 JSON 或空 dict) 不覆寫既有值
+    extra_names = list(EXTRA_COLUMNS)
+    extra_insert_values = []
+    extra_update_params = []
+    for key in extra_names:
+        present = key in settings
+        value = _encode_extra(key, settings[key]) if present else _encode_extra(key, EXTRA_COLUMNS[key][1])
+        extra_insert_values.append(value)
+        extra_update_params.extend([1 if present else 0, value])
+    extra_update_sql = "".join(
+        f",\n                    {key}=CASE WHEN ? THEN ? ELSE guild_settings.{key} END"
+        for key in extra_names
+    )
+    placeholders = ", ".join(["?"] * (14 + len(extra_names)))
+
     try:
         with sqlite3.connect(DB_GUILD_SETTINGS) as conn:
             cursor = conn.cursor()
-            cursor.execute("""
+            cursor.execute(f"""
                 INSERT INTO guild_settings (
-                    guild_id, monitor_threshold, bad_users_enabled, target_users_enabled,
-                    bad_words_enabled, image_spam_enabled, header_spam_enabled,
-                    eew_pause_enabled, global_monitor, sync_ban,
-                    excluded_roles, trap_roles, delete_messages, log_channel_id,
-                    automod_quarantine_enabled
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, COALESCE(?, 1))
+                    guild_id, {_select_columns()}
+                ) VALUES ({placeholders})
                 ON CONFLICT(guild_id) DO UPDATE SET
                     monitor_threshold=excluded.monitor_threshold,
                     bad_users_enabled=excluded.bad_users_enabled,
@@ -351,8 +366,7 @@ def save_guild_settings(guild_id: int, settings: dict):
                     excluded_roles=excluded.excluded_roles,
                     trap_roles=excluded.trap_roles,
                     delete_messages=excluded.delete_messages,
-                    log_channel_id=excluded.log_channel_id,
-                    automod_quarantine_enabled=COALESCE(?, guild_settings.automod_quarantine_enabled)
+                    log_channel_id=excluded.log_channel_id{extra_update_sql}
             """, (
                 gid_str,
                 settings.get("monitor_threshold", 10),
@@ -368,8 +382,8 @@ def save_guild_settings(guild_id: int, settings: dict):
                 json.dumps(settings.get("trap_roles", [])),
                 1 if settings.get("delete_messages", True) else 0,
                 str(settings.get("log_channel_id")) if settings.get("log_channel_id") else None,
-                automod_flag,
-                automod_flag
+                *extra_insert_values,
+                *extra_update_params
             ))
             conn.commit()
     except Exception as e:
@@ -455,7 +469,8 @@ def is_server_authorized(guild_id: int) -> bool:
         print(f"⚠️ [DB] 查詢伺服器授權失敗 (Guild: {guild_id}): {e}")
     return False
 
-async def send_server_log(guild: discord.Guild, embed: discord.Embed, view: discord.ui.View = None):
+async def send_server_log(guild: discord.Guild, embed: discord.Embed, view: discord.ui.View = None,
+                          content: str = None, allowed_mentions: discord.AllowedMentions = None):
     """將伺服器專屬防護紀錄發送至該伺服器自訂的 log_channel_id"""
     if not guild:
         return
@@ -465,10 +480,14 @@ async def send_server_log(guild: discord.Guild, embed: discord.Embed, view: disc
         if log_ch_id:
             ch = guild.get_channel(int(log_ch_id))
             if ch:
+                kwargs = {"embed": embed}
                 if view:
-                    await ch.send(embed=embed, view=view)
-                else:
-                    await ch.send(embed=embed)
+                    kwargs["view"] = view
+                if content:
+                    kwargs["content"] = content
+                if allowed_mentions:
+                    kwargs["allowed_mentions"] = allowed_mentions
+                await ch.send(**kwargs)
     except Exception as e:
         print(f"⚠️ [ServerLog] 發送伺服器日誌失敗 (Guild: {guild.name}): {e}")
 

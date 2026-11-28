@@ -24,8 +24,10 @@ from defense_modules.defense_target_users import check_target_users
 from defense_modules.defense_image_spam import check_image_spam
 from defense_modules.defense_header_spam import check_header_spam
 from defense_modules.defense_bad_words import check_bad_words
-from defense_modules.defense_automod_quarantine import (
-    handle_quarantined_member, became_quarantined, is_join_message, check_join_message
+from defense_modules.defense_automod_quarantine import handle_quarantined_member, became_quarantined
+from defense_modules.defense_join_risk import (
+    is_join_message, process_join_message, is_high_risk_profile, check_invite_link,
+    STRICT_THRESHOLD_MULTIPLIER, STRICT_FLOOD_MAX_MESSAGES,
 )
 from defense_modules.defense_text_spam import (
     is_pure_symbols_or_emojis,
@@ -1223,9 +1225,9 @@ class RykerDefenseCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        # 模組 7: 系統「成員加入」歡迎訊息 -> AutoMod 名稱隔離連動 (不需 Server Members Intent)
+        # 模組 7/8: 系統「成員加入」歡迎訊息 -> AutoMod 名稱隔離連動與新成員風險檢查 (不需 Server Members Intent)
         if is_join_message(message):
-            task = self.bot.loop.create_task(check_join_message(self, message))
+            task = self.bot.loop.create_task(process_join_message(self, message))
             self._join_check_tasks.add(task)  # 保留參照，避免背景任務被回收
             task.add_done_callback(self._join_check_tasks.discard)
             return
@@ -1292,11 +1294,18 @@ class RykerDefenseCog(commands.Cog):
         # 此處開始全為受監控對象（未達門檻之新用戶、以及創建很久但發言未滿門檻之潛水帳號）
         is_new_user = True
 
+        # 高風險新用戶 (官方預設頭像 + 帳號未滿 7 天) 加嚴監控：
+        # 畢業門檻加倍、高頻發言門檻降低、前 2 則大字體免標註即處置、前 3 則禁止邀請連結
+        is_high_risk = g_settings.get("strict_new_user_enabled", True) and is_high_risk_profile(message.author)
+        if is_high_risk:
+            threshold *= STRICT_THRESHOLD_MULTIPLIER
+
         # ----------------------------------------------------
         # 模組：短時間 (5秒內超過3則) 高頻發言洗板保護 (defense_text_spam.py，僅限未畢業用戶)
         # ----------------------------------------------------
         if not is_eew_paused_now:
-            if await check_rapid_flood(self, message, now_ts, is_new_user):
+            flood_max = STRICT_FLOOD_MAX_MESSAGES if is_high_risk else 3
+            if await check_rapid_flood(self, message, now_ts, is_new_user, max_messages=flood_max):
                 return
 
         # ----------------------------------------------------
@@ -1341,10 +1350,17 @@ class RykerDefenseCog(commands.Cog):
                 return
 
         # ----------------------------------------------------
+        # 高風險新用戶加嚴：前 3 則發言禁止 Discord 邀請連結 (defense_join_risk.py)
+        # ----------------------------------------------------
+        if is_high_risk:
+            if await check_invite_link(self, message, current_count):
+                return
+
+        # ----------------------------------------------------
         # 模組 5: Markdown「#」大字體與連續樣式洗板防護 (defense_header_spam.py)
         # ----------------------------------------------------
         if header_spam_enabled:
-            if await check_header_spam(self, message, current_count):
+            if await check_header_spam(self, message, current_count, require_mention=not is_high_risk):
                 return
 
         # ----------------------------------------------------

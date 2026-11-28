@@ -131,6 +131,28 @@ class BadUsersSettingsView(discord.ui.View):
         btn_sync.callback = self._make_toggle_callback("sync_ban", False)
         self.add_item(btn_sync)
 
+        # 新成員加入檢查 (名稱比對禁言 + 黃燈/紅燈風險通報)
+        is_join_risk = self.bad_users_settings.get("join_risk_enabled", True)
+        btn_join_risk = discord.ui.Button(
+            label="新成員檢查: 啟用" if is_join_risk else "新成員檢查: 停用",
+            style=discord.ButtonStyle.green if is_join_risk else discord.ButtonStyle.red,
+            emoji="🆕",
+            row=3
+        )
+        btn_join_risk.callback = self._make_toggle_callback("join_risk_enabled", True)
+        self.add_item(btn_join_risk)
+
+        # 高風險新用戶 (預設頭像 + 新帳號) 加嚴監控
+        is_strict = self.bad_users_settings.get("strict_new_user_enabled", True)
+        btn_strict = discord.ui.Button(
+            label="高風險加嚴: 啟用" if is_strict else "高風險加嚴: 停用",
+            style=discord.ButtonStyle.green if is_strict else discord.ButtonStyle.red,
+            emoji="🎯",
+            row=3
+        )
+        btn_strict.callback = self._make_toggle_callback("strict_new_user_enabled", True)
+        self.add_item(btn_strict)
+
         # 5. 返回按鈕 (Row 4)
         self.back_btn = discord.ui.Button(
             label="返回主設定",
@@ -180,6 +202,8 @@ class BadUsersSettingsView(discord.ui.View):
         is_header_spam = self.bad_users_settings.get("header_spam_enabled", True)
         is_eew_pause = self.bad_users_settings.get("eew_pause_enabled", True)
         is_automod_q = self.bad_users_settings.get("automod_quarantine_enabled", True)
+        is_join_risk = self.bad_users_settings.get("join_risk_enabled", True)
+        is_strict = self.bad_users_settings.get("strict_new_user_enabled", True)
         is_lurker = self.bad_users_settings.get("global_monitor", False)
         is_sync = self.bad_users_settings.get("sync_ban", False)
 
@@ -196,6 +220,8 @@ class BadUsersSettingsView(discord.ui.View):
         embed.add_field(name="🪪 AutoMod 名稱隔離連動禁言", value=status_icon(is_automod_q), inline=True)
         embed.add_field(name="🔍 嚴格防護模式 (潛水與新用戶加強防護)", value=status_icon(is_lurker), inline=True)
         embed.add_field(name="🤝 共同 BAN 人 (跨伺服器聯防)", value=status_icon(is_sync), inline=True)
+        embed.add_field(name="🆕 新成員加入檢查 (名稱比對 + 風險通報)", value=status_icon(is_join_risk), inline=True)
+        embed.add_field(name="🎯 高風險新帳號加嚴監控 (預設頭像 + 未滿 7 天)", value=status_icon(is_strict), inline=True)
 
         embed.set_footer(text="點擊下方按鈕即可動態開啟或關閉個別防禦模組。")
         return embed
