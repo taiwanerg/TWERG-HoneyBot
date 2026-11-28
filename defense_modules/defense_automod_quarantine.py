@@ -17,8 +17,13 @@ JOIN_FETCH_DELAYS = (3, 10)
 _in_progress: set[tuple[int, int]] = set()
 
 
+# Discord GuildMemberFlags: AUTOMOD_QUARANTINED_USERNAME = 1 << 7
+# 直接讀取原始 bit，舊版 discord.py (< 2.4) 的 MemberFlags 沒有此屬性
+AUTOMOD_QUARANTINED_USERNAME_FLAG = 1 << 7
+
+
 def is_automod_quarantined(member: discord.Member) -> bool:
-    return bool(member.flags.automod_quarantined_username)
+    return bool(member.flags.value & AUTOMOD_QUARANTINED_USERNAME_FLAG)
 
 
 def became_quarantined(before: discord.Member, after: discord.Member) -> bool:
